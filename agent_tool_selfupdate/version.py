@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 TAG_RE = re.compile(r"v(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
 # an installed release directory: the project's version, plus the version of this library bundled with it
 NAME_RE = re.compile(r"(\d{1,4}\.\d{1,4}\.\d{1,4})(?:\+u(\d{1,4}\.\d{1,4}\.\d{1,4}))?")

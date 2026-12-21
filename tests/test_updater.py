@@ -11,7 +11,8 @@ from agent_tool_selfupdate import archive, github, updater
 from agent_tool_selfupdate.github import Source, UpdateRefused
 from agent_tool_selfupdate.updater import Deps, Layout
 
-from helpers import APP_REPO, LIB_REPO, MANIFEST, PUBLISHER, FakeGitHub, api, app_archive, lib_archive, link, tarball
+from helpers import (APP_REPO, BASE_REPO, LIB_REPO, MANIFEST, PUBLISHER, WITH_BASE, FakeGitHub, api, app_archive,
+                     base_archive, lib_archive, link, tarball)
 
 SOURCE = Source(APP_REPO, PUBLISHER)
 
@@ -102,6 +103,19 @@ class PlanTests(unittest.TestCase):
         p = updater.plan(SOURCE, Layout(Path("/nonexistent")), FakeGitHub(), installed="0.1.0+u1.0.1")
         self.assertNotIn("Library fix", p.notes())
 
+    def test_a_shared_package_is_planned_at_exactly_its_version(self):
+        p = updater.plan(SOURCE, Layout(Path("/nonexistent")), FakeGitHub(manifest=WITH_BASE), installed="0.1.0+u1.0.1")
+        self.assertEqual([(extra.name, release.tag) for extra, release in p.extras], [("agent_tool_base", "v1.2.0")])
+        self.assertEqual(p.target, "0.2.0+u1.0.1")  # the name of the release directory does not change
+        # the probe of an update looks for the end of the first sentence: it must stay as it is
+        self.assertIn("= 0.2.0+u1.0.1 (NEWER, can be installed). It brings agent_tool_base v1.2.0.", p.summary())
+        self.assertEqual(updater.plan(SOURCE, Layout(Path("/nonexistent")), FakeGitHub(), installed="0.1.0").extras, ())
+
+    def test_a_shared_package_without_that_release_is_refused(self):
+        gh = FakeGitHub(manifest=WITH_BASE, base_releases=[api("v1.1.0"), api("v1.2.0", login="mallory")])
+        with self.assertRaisesRegex(UpdateRefused, "agent-tool-base has no release by Owner in the range ==1.2.0"):
+            updater.plan(SOURCE, Layout(Path("/nonexistent")), gh, installed="0.1.0")
+
     def test_a_release_without_a_manifest_is_refused(self):
         gh = FakeGitHub(manifest="package = [")
         with self.assertRaisesRegex(UpdateRefused, "not valid TOML"):
@@ -158,16 +172,18 @@ class UpdateFlowTests(unittest.TestCase):
         os.symlink(old, self.layout.current)
         self.restarts, self.logs, self.notified, self.tested = [], [], [], []
         self.gh = FakeGitHub()
-        self.app_bytes, self.lib_bytes = app_archive(), lib_archive()
-        self.tests_ok = {"lib": True, "app": True}
+        self.app_bytes, self.lib_bytes, self.base_bytes = app_archive(), lib_archive(), base_archive()
+        self.tests_ok = {"lib": True, "app": True, "base": True}
         self.probe_ok, self.config_ok, self.health = True, True, True
 
     def deps(self, **kw):
         def get_bytes(url):
+            if "agent-tool-base" in url:
+                return self.base_bytes
             return self.lib_bytes if "agent-tool-selfupdate" in url else self.app_bytes
 
         def run_tests(top, timeout):
-            kind = "app" if (top / "app").exists() else "lib"
+            kind = "app" if (top / "app").exists() else "lib" if (top / "agent_tool_selfupdate").exists() else "base"
             self.tested.append((kind, timeout, sorted(p.name for p in top.iterdir())))
             return self.tests_ok[kind], "1 failed"
 
@@ -202,6 +218,50 @@ class UpdateFlowTests(unittest.TestCase):
         self.assertEqual(self.notified, ["updated 0.1.0+u1.0.0 -> 0.2.0+u1.0.1. Fixes things"])
         self.assertFalse((self.state / "pause").exists())
 
+    def with_base(self):
+        self.gh = FakeGitHub(manifest=WITH_BASE)
+        self.app_bytes = app_archive(manifest=WITH_BASE)
+
+    def test_a_shared_package_is_installed_next_to_the_project_and_tested(self):
+        self.with_base()
+        res = self.run_update()
+        self.assertEqual(res.status, "updated", res.message)
+        installed = self.layout.releases / "0.2.0+u1.0.1"
+        self.assertEqual((installed / "agent_tool_base/version.py").read_text(), '__version__ = "1.2.0"\n')
+        self.assertTrue((installed / "agent_tool_selfupdate/__init__.py").is_file())
+        self.assertFalse((installed / "agent_tool_base/__pycache__").exists())
+        self.assertEqual([(k, t) for k, t, _ in self.tested], [("lib", 300), ("base", 300), ("app", 600)])
+        self.assertIn("agent_tool_base", self.tested[2][2])  # the project's tests run with the shared package
+        self.assertFalse(list(self.layout.releases.glob(".incoming*")))
+
+    def test_a_shared_package_that_is_wrong_changes_nothing(self):
+        cases = {
+            "its tests fail": (dict(tests={"base": False}), "tests of agent_tool_base v1.2.0 failed"),
+            "it says another version": (dict(base=base_archive("1.3.0")), "agent_tool_base/version.py does not say 1.2.0"),
+            "it is another package": (dict(base=lib_archive("1.2.0")), "does not contain the package agent_tool_base"),
+            "the project ships it itself": (dict(app=app_archive(manifest=WITH_BASE, files={
+                "app/__init__.py": "", "app/version.py": '__version__ = "0.2.0"\n', "tests/t.py": "",
+                "selfupdate.toml": WITH_BASE, "agent_tool_base/__init__.py": ""})), "itself contains agent_tool_base"),
+            "the project has a module of that name": (dict(app=app_archive(manifest=WITH_BASE, files={
+                "app/__init__.py": "", "app/version.py": '__version__ = "0.2.0"\n', "tests/t.py": "",
+                "selfupdate.toml": WITH_BASE, "agent_tool_base.py": ""})), "itself contains agent_tool_base"),
+            "it has a link": (dict(base=tarball("agent-tool-base-1.2.0", {"agent_tool_base/__init__.py": ""},
+                                                [link("agent-tool-base-1.2.0/agent_tool_base/x", "/etc/passwd")])),
+                              "unsupported entry"),
+        }
+        for name, (parts, why) in cases.items():
+            with self.subTest(name):
+                self.with_base()
+                self.app_bytes = parts.get("app", self.app_bytes)
+                self.base_bytes = parts.get("base", base_archive())
+                self.tests_ok = {"lib": True, "app": True, "base": True, **parts.get("tests", {})}
+                res = self.run_update()
+                self.assertEqual(res.status, "failed", res.message)
+                self.assertIn(why, res.message)
+                self.assertEqual(updater.current_name(self.layout), "0.1.0+u1.0.0")
+                self.assertEqual(self.restarts, [])
+                self.assertFalse((self.layout.releases / "0.2.0+u1.0.1").exists())
+
     def test_only_a_newer_library_is_an_update_too(self):
         (self.layout.releases / "0.2.0+u1.0.0" / "app").mkdir(parents=True)
         updater.switch(self.layout, "0.2.0+u1.0.0")
@@ -226,7 +286,7 @@ class UpdateFlowTests(unittest.TestCase):
                 else:
                     setattr(self, attr, False)
                 res = self.run_update()
-                self.tests_ok = {"lib": True, "app": True}
+                self.tests_ok = {"lib": True, "app": True, "base": True}
                 self.probe_ok = self.config_ok = True
                 self.assertEqual(res.status, "failed")
                 self.assertIn(why, res.message)
@@ -502,6 +562,43 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in (root / "agent_tool_selfupdate").iterdir()),
                              ["__init__.py", "version.py"])
             self.assertEqual(sorted(p.name for p in root.iterdir()), ["agent_tool_selfupdate", "selfupdate.toml"])
+
+    def test_fetch_brings_the_shared_packages_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "selfupdate.toml").write_text(WITH_BASE)
+            (root / "agent_tool_base").mkdir()
+            for name in ("stale.py", "__init__.py", "version.py"):  # an older fetched copy
+                (root / "agent_tool_base" / name).write_text("")
+            urls = []
+
+            def get_bytes(url):
+                urls.append(url)
+                return base_archive() if "agent-tool-base" in url else lib_archive()
+
+            updater.fetch_library(root / "selfupdate.toml", PUBLISHER, root, FakeGitHub(), get_bytes)
+            self.assertEqual(urls, [f"https://github.com/{LIB_REPO}/archive/refs/tags/v1.0.1.tar.gz",
+                                    f"https://github.com/{BASE_REPO}/archive/refs/tags/v1.2.0.tar.gz"])
+            self.assertEqual(sorted(p.name for p in (root / "agent_tool_base").iterdir()), ["__init__.py", "version.py"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()),
+                             ["agent_tool_base", "agent_tool_selfupdate", "selfupdate.toml"])
+
+    def test_fetch_never_replaces_a_folder_that_is_not_a_fetched_package(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "selfupdate.toml").write_text(WITH_BASE)
+            (root / "agent_tool_base").mkdir()
+            (root / "agent_tool_base/notes.txt").write_text("mine")
+            (root / "agent_tool_selfupdate").mkdir()
+            (root / "agent_tool_selfupdate/__init__.py").write_text("old")
+            (root / "agent_tool_selfupdate/version.py").write_text("old")
+            with self.assertRaisesRegex(UpdateRefused, "agent_tool_base/ in the checkout is not a fetched package"):
+                updater.fetch_library(root / "selfupdate.toml", PUBLISHER, root, FakeGitHub(),
+                                      lambda url: base_archive() if "agent-tool-base" in url else lib_archive())
+            self.assertEqual((root / "agent_tool_base/notes.txt").read_text(), "mine")
+            self.assertEqual((root / "agent_tool_selfupdate/__init__.py").read_text(), "old")  # nothing was replaced
+            self.assertEqual(sorted(p.name for p in root.iterdir()),
+                             ["agent_tool_base", "agent_tool_selfupdate", "selfupdate.toml"])
 
 
 if __name__ == "__main__":
