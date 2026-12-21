@@ -61,7 +61,7 @@ def lib_archive(version="1.0.1", files=None):
 def base_archive(version="1.2.0", files=None):
     files = files if files is not None else {
         "agent_tool_base/__init__.py": "", "agent_tool_base/version.py": f'__version__ = "{version}"\n',
-        "tests/test_z.py": "z = 1\n"}
+        "agent_tool_base/__pycache__/x.pyc": "stale", "tests/test_z.py": "z = 1\n"}
     return tarball(f"agent-tool-base-{version}", files)
 
 

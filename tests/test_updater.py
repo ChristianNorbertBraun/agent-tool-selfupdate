@@ -241,7 +241,10 @@ class UpdateFlowTests(unittest.TestCase):
             "it is another package": (dict(base=lib_archive("1.2.0")), "does not contain the package agent_tool_base"),
             "the project ships it itself": (dict(app=app_archive(manifest=WITH_BASE, files={
                 "app/__init__.py": "", "app/version.py": '__version__ = "0.2.0"\n', "tests/t.py": "",
-                "selfupdate.toml": WITH_BASE, "agent_tool_base/__init__.py": ""})), "itself contains agent_tool_base/"),
+                "selfupdate.toml": WITH_BASE, "agent_tool_base/__init__.py": ""})), "itself contains agent_tool_base"),
+            "the project has a module of that name": (dict(app=app_archive(manifest=WITH_BASE, files={
+                "app/__init__.py": "", "app/version.py": '__version__ = "0.2.0"\n', "tests/t.py": "",
+                "selfupdate.toml": WITH_BASE, "agent_tool_base.py": ""})), "itself contains agent_tool_base"),
             "it has a link": (dict(base=tarball("agent-tool-base-1.2.0", {"agent_tool_base/__init__.py": ""},
                                                 [link("agent-tool-base-1.2.0/agent_tool_base/x", "/etc/passwd")])),
                               "unsupported entry"),
@@ -565,7 +568,8 @@ class FetchTests(unittest.TestCase):
             root = Path(d)
             (root / "selfupdate.toml").write_text(WITH_BASE)
             (root / "agent_tool_base").mkdir()
-            (root / "agent_tool_base/stale.py").write_text("")
+            for name in ("stale.py", "__init__.py", "version.py"):  # an older fetched copy
+                (root / "agent_tool_base" / name).write_text("")
             urls = []
 
             def get_bytes(url):
@@ -576,6 +580,23 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(urls, [f"https://github.com/{LIB_REPO}/archive/refs/tags/v1.0.1.tar.gz",
                                     f"https://github.com/{BASE_REPO}/archive/refs/tags/v1.2.0.tar.gz"])
             self.assertEqual(sorted(p.name for p in (root / "agent_tool_base").iterdir()), ["__init__.py", "version.py"])
+            self.assertEqual(sorted(p.name for p in root.iterdir()),
+                             ["agent_tool_base", "agent_tool_selfupdate", "selfupdate.toml"])
+
+    def test_fetch_never_replaces_a_folder_that_is_not_a_fetched_package(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "selfupdate.toml").write_text(WITH_BASE)
+            (root / "agent_tool_base").mkdir()
+            (root / "agent_tool_base/notes.txt").write_text("mine")
+            (root / "agent_tool_selfupdate").mkdir()
+            (root / "agent_tool_selfupdate/__init__.py").write_text("old")
+            (root / "agent_tool_selfupdate/version.py").write_text("old")
+            with self.assertRaisesRegex(UpdateRefused, "agent_tool_base/ in the checkout is not a fetched package"):
+                updater.fetch_library(root / "selfupdate.toml", PUBLISHER, root, FakeGitHub(),
+                                      lambda url: base_archive() if "agent-tool-base" in url else lib_archive())
+            self.assertEqual((root / "agent_tool_base/notes.txt").read_text(), "mine")
+            self.assertEqual((root / "agent_tool_selfupdate/__init__.py").read_text(), "old")  # nothing was replaced
             self.assertEqual(sorted(p.name for p in root.iterdir()),
                              ["agent_tool_base", "agent_tool_selfupdate", "selfupdate.toml"])
 

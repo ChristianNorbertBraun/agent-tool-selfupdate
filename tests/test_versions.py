@@ -76,6 +76,8 @@ class ManifestTests(unittest.TestCase):
             "the updater": WITH_BASE.replace('"agent_tool_base"', '"agent_tool_selfupdate"'),
             "the tests": WITH_BASE.replace('"agent_tool_base"', '"tests"'),
             "a path": WITH_BASE.replace('"agent_tool_base"', '"../x"'),
+            "a module of Python": WITH_BASE.replace('"agent_tool_base"', '"json"'),
+            "one table": MANIFEST + '\n[packages]\nrepo = "owner/x"\nname = "x"\nversion = "==1.0.0"\n',
             "repo": WITH_BASE.replace('"owner/agent-tool-base"', '"https://example.com/x"'),
             "twice": WITH_BASE + "\n[[packages]]" + again,
             "too many": WITH_BASE + "".join(f'\n[[packages]]\nrepo = "owner/r{i}"\nname = "p{i}"\nversion = "==1.0.0"\n'

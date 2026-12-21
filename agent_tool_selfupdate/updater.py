@@ -376,8 +376,8 @@ def _update(source: Source, layout: Layout, deps: Deps, to: str | None, force: b
         shutil.copytree(lib / PACKAGE, app / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
         shared = []
         for extra, release in p.extras:
-            if (app / extra.name).exists():
-                raise UpdateRefused(f"the release itself contains {extra.name}/; it must come from its own release")
+            if (app / extra.name).exists() or (app / f"{extra.name}.py").exists():
+                raise UpdateRefused(f"the release itself contains {extra.name}; it must come from its own release")
             top = archive.unpack(deps.get_bytes(release.url), incoming / f"shared-{extra.name}")
             archive.verify_package(top, extra.name, release.name)
             shutil.copytree(top / extra.name, app / extra.name, ignore=shutil.ignore_patterns("__pycache__"))
@@ -478,9 +478,15 @@ def fetch_library(manifest_path: Path, publisher: str, into: Path, fetch: Callab
     work = into / f".{PACKAGE}-{os.getpid()}"
     shutil.rmtree(work, ignore_errors=True)
     try:
-        for name, found in wanted:
+        tops = []
+        for name, found in wanted:  # all of them are checked before the first one is replaced
             top = archive.unpack(get_bytes(found.url), work / name)
             archive.verify_package(top, name, found.name)
+            old = into / name  # a shared package's name comes from the manifest: never remove another folder for it
+            if name != PACKAGE and old.exists() and not ((old / "__init__.py").is_file() and (old / "version.py").is_file()):
+                raise UpdateRefused(f"{name}/ in the checkout is not a fetched package; it is not replaced")
+            tops.append((name, top))
+        for name, top in tops:
             shutil.rmtree(into / name, ignore_errors=True)
             shutil.copytree(top / name, into / name, ignore=shutil.ignore_patterns("__pycache__"))
     finally:

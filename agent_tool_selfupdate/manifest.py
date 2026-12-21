@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,7 +94,9 @@ def parse(text: str) -> Manifest:
 
 def _extras(data: dict, package: str) -> tuple[Extra, ...]:
     tables = data.get("packages", [])
-    if not isinstance(tables, list) or len(tables) > MAX_EXTRAS:
+    if not isinstance(tables, list):
+        raise ManifestError(f"{FILE}: packages must be tables written as [[packages]]")
+    if len(tables) > MAX_EXTRAS:
         raise ManifestError(f"{FILE}: [[packages]] must be at most {MAX_EXTRAS} tables")
     found: list[Extra] = []
     for table in tables:
@@ -102,7 +105,8 @@ def _extras(data: dict, package: str) -> tuple[Extra, ...]:
         repo, name, spec = table.get("repo"), table.get("name"), table.get("version")
         if not (isinstance(repo, str) and SLUG_RE.fullmatch(repo)):
             raise ManifestError(f"{FILE}: packages.repo must look like owner/name")
-        if not (isinstance(name, str) and PACKAGE_RE.fullmatch(name)) or name in (package, *RESERVED):
+        if (not (isinstance(name, str) and PACKAGE_RE.fullmatch(name)) or name in (package, *RESERVED)
+                or name in sys.stdlib_module_names):  # it would shadow that module for the whole service
             raise ManifestError(f"{FILE}: packages.name must be a Python package name of its own")
         if name in [e.name for e in found] or repo.lower() in [e.repo.lower() for e in found]:
             raise ManifestError(f"{FILE}: [[packages]] names {name} or {repo} twice")
