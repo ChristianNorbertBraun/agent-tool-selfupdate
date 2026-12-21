@@ -8,7 +8,8 @@ new library proves it can still find releases, the project's config check runs a
 jobs finish first, the switch is one atomic symlink change, and a failed health check switches back.
 
 On disk (under the home of the service user):
-    releases/<project>+u<library>/   one installed version: the project's tree with this package copied into it
+    releases/<project>+u<library>/   one installed version: the project's tree with this package copied into it,
+                                     and any shared package its selfupdate.toml names ([[packages]])
     current -> releases/...          what the service runs (PYTHONPATH=~/current)
     <state>/running-version          written by the service at start: the name of the release directory it runs
     <state>/last-update              the last attempt's result, for a chat client that could not wait for it
@@ -30,7 +31,7 @@ from typing import Any, Callable
 
 from . import archive, github, manifest as manifest_mod, sandbox
 from .github import Release, Source, UpdateRefused
-from .manifest import PACKAGE, Manifest
+from .manifest import PACKAGE, Extra, Manifest
 from .version import parse_name, release_name, sort_key
 
 KEEP = 3  # installed versions kept on disk (plus the current and previous one)
@@ -108,6 +109,7 @@ class Plan:
     app: Release
     library: Release
     manifest: Manifest
+    extras: tuple[tuple[Extra, Release], ...] = ()  # the shared packages of the manifest, each with its release
 
     @property
     def target(self) -> str:
@@ -119,8 +121,11 @@ class Plan:
 
     def summary(self) -> str:
         state = "NEWER, can be installed" if self.newer else "already installed"
-        return (f"installed {self.installed or 'unknown'}; newest release {self.app.tag} with agent-tool-selfupdate "
+        text = (f"installed {self.installed or 'unknown'}; newest release {self.app.tag} with agent-tool-selfupdate "
                 f"{self.library.tag} = {self.target} ({state}).")
+        if self.extras:  # after the sentence above: the probe of an update looks for its end
+            text += " It brings " + ", ".join(f"{extra.name} {release.tag}" for extra, release in self.extras) + "."
+        return text
 
     def notes(self, limit: int = 1500) -> str:
         """Release notes of the project, and of the library when that is what changes."""
@@ -141,7 +146,8 @@ def plan(source: Source, layout: Layout, fetch: Callable[[str], Any] = github.ge
     except manifest_mod.ManifestError as e:
         raise UpdateRefused(str(e)) from None
     library = github.find_in_range(man.library_repo, source.publisher, man.library_range, fetch)
-    return Plan(installed if installed is not None else current_name(layout), app, library, man)
+    extras = tuple((extra, github.find_in_range(extra.repo, source.publisher, extra.range, fetch)) for extra in man.extras)
+    return Plan(installed if installed is not None else current_name(layout), app, library, man, extras)
 
 
 # ---- checks that run the new code (all but the config check inside the sandbox) -----------------------
@@ -368,11 +374,23 @@ def _update(source: Source, layout: Layout, deps: Deps, to: str | None, force: b
         lib = archive.unpack(deps.get_bytes(p.library.url), incoming / "lib")
         archive.verify_package(lib, PACKAGE, p.library.name)
         shutil.copytree(lib / PACKAGE, app / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
+        shared = []
+        for extra, release in p.extras:
+            if (app / extra.name).exists():
+                raise UpdateRefused(f"the release itself contains {extra.name}/; it must come from its own release")
+            top = archive.unpack(deps.get_bytes(release.url), incoming / f"shared-{extra.name}")
+            archive.verify_package(top, extra.name, release.name)
+            shutil.copytree(top / extra.name, app / extra.name, ignore=shutil.ignore_patterns("__pycache__"))
+            shared.append((extra, release, top))
 
         deps.log(f"unpacked {p.target}, running the tests in the sandbox")
         ok, out = deps.run_tests(lib, LIBRARY_TEST_TIMEOUT)
         if not ok:
             raise UpdateRefused(f"the tests of agent-tool-selfupdate {p.library.tag} failed: {out[-200:]}")
+        for extra, release, top in shared:
+            ok, out = deps.run_tests(top, LIBRARY_TEST_TIMEOUT)
+            if not ok:
+                raise UpdateRefused(f"the tests of {extra.name} {release.tag} failed: {out[-200:]}")
         ok, out = deps.run_tests(app, p.manifest.test_timeout)
         if not ok:
             raise UpdateRefused(f"the tests of {p.app.tag} failed: {out[-200:]}")
@@ -446,7 +464,8 @@ def _installed_manifest(layout: Layout) -> Manifest | None:
 def fetch_library(manifest_path: Path, publisher: str, into: Path, fetch: Callable[[str], Any] = github.get_json,
                   get_bytes: Callable[[str], bytes] = github.get_bytes) -> Release:
     """For development and CI: put the newest library release the project allows into `into`/agent_tool_selfupdate,
-    so the project's tests can import it. Never used for an installation."""
+    and the shared packages its selfupdate.toml names next to it, so the project's tests can import them. Never used
+    for an installation."""
     try:
         man = manifest_mod.parse(manifest_path.read_text())
     except OSError:
@@ -454,13 +473,16 @@ def fetch_library(manifest_path: Path, publisher: str, into: Path, fetch: Callab
     except manifest_mod.ManifestError as e:
         raise UpdateRefused(str(e)) from None
     release = github.find_in_range(man.library_repo, publisher, man.library_range, fetch)
+    wanted = [(PACKAGE, release)] + [(extra.name, github.find_in_range(extra.repo, publisher, extra.range, fetch))
+                                     for extra in man.extras]
     work = into / f".{PACKAGE}-{os.getpid()}"
     shutil.rmtree(work, ignore_errors=True)
     try:
-        lib = archive.unpack(get_bytes(release.url), work)
-        archive.verify_package(lib, PACKAGE, release.name)
-        shutil.rmtree(into / PACKAGE, ignore_errors=True)
-        shutil.copytree(lib / PACKAGE, into / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
+        for name, found in wanted:
+            top = archive.unpack(get_bytes(found.url), work / name)
+            archive.verify_package(top, name, found.name)
+            shutil.rmtree(into / name, ignore_errors=True)
+            shutil.copytree(top / name, into / name, ignore=shutil.ignore_patterns("__pycache__"))
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return release

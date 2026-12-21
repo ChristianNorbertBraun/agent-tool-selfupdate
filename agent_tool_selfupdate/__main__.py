@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import updater
+from . import manifest, updater
 from .github import Source, UpdateRefused
 from .version import __version__
 
@@ -53,6 +53,11 @@ def cmd_fetch(a: argparse.Namespace) -> int:
         print(f"fetch failed: {e}", file=sys.stderr)
         return 1
     print(f"agent-tool-selfupdate {release.tag} -> {Path(a.into) / 'agent_tool_selfupdate'}")
+    try:  # the shared packages were fetched too; say which
+        for extra in manifest.parse(Path(a.manifest).read_text()).extras:
+            print(f"{extra.name} v{extra.version} -> {Path(a.into) / extra.name}")
+    except (OSError, manifest.ManifestError):
+        pass
     return 0
 
 
@@ -73,7 +78,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--force", action="store_true", help="install even if it is not newer")
             p.add_argument("--yes", action="store_true", help="do not ask")
             p.add_argument("--state-dir", help="the service's state directory, if it is not the one in selfupdate.toml")
-    f = sub.add_parser("fetch", help="development and CI: put the library version selfupdate.toml allows into a folder")
+    f = sub.add_parser("fetch", help="development and CI: put the library version selfupdate.toml allows, and the "
+                                     "shared packages it names, into a folder")
     f.add_argument("--manifest", default="selfupdate.toml")
     f.add_argument("--publisher", required=True)
     f.add_argument("--into", default=".")

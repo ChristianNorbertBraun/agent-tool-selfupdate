@@ -7,7 +7,7 @@ from unittest import mock
 from agent_tool_selfupdate import __main__ as cli, __version__, updater
 from agent_tool_selfupdate.github import UpdateRefused
 
-from helpers import APP_REPO, PUBLISHER, FakeGitHub
+from helpers import APP_REPO, PUBLISHER, WITH_BASE, FakeGitHub
 
 
 class CheckTests(unittest.TestCase):
@@ -29,6 +29,14 @@ class CheckTests(unittest.TestCase):
         code, out, _ = self.run_check(plan)
         self.assertEqual(code, 0)
         self.assertIn("already installed", out)
+
+    def test_the_probe_still_finds_its_sentence_when_the_release_brings_a_shared_package(self):
+        real = updater.plan
+        code, out, _ = self.run_check(lambda source, layout, installed=None: real(
+            source, layout, FakeGitHub(manifest=WITH_BASE), installed=installed))
+        self.assertEqual(code, 0)
+        self.assertIn("= 0.2.0+u1.0.1 (already installed)", out)  # what updater.probe looks for
+        self.assertIn("It brings agent_tool_base v1.2.0.", out)
 
     def test_a_refusal_fails_the_probe(self):
         code, _, err = self.run_check(mock.Mock(side_effect=UpdateRefused("could not read the release: URLError")))

@@ -8,6 +8,11 @@
     [library]
     repo = "ChristianNorbertBraun/agent-tool-selfupdate"
     version = "~=1.0"                       # newest release of this library in that range is installed with it
+
+    [[packages]]                            # optional, up to four: another shared package installed next to the project's
+    repo = "owner/agent-tool-base"
+    name = "agent_tool_base"                # the Python package in that repository
+    version = "==1.0.0"                     # exactly this release: a new version of it comes with a new project release
 """
 from __future__ import annotations
 
@@ -24,10 +29,24 @@ SLUG_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 PACKAGE_RE = re.compile(r"[a-z][a-z0-9_]{0,40}")
 SERVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,80}\.service")
 STATE_RE = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+MAX_EXTRAS = 4
+RESERVED = (PACKAGE, "tests")  # what a shared package can never be called
 
 
 class ManifestError(ValueError):
     """selfupdate.toml is missing or wrong. The text is safe to show."""
+
+
+@dataclass(frozen=True)
+class Extra:
+    """A shared package that is installed next to the project's own, at exactly one version."""
+    repo: str
+    name: str
+    range: Range
+
+    @property
+    def version(self) -> str:
+        return ".".join(str(n) for n in self.range.low)
 
 
 @dataclass(frozen=True)
@@ -38,6 +57,7 @@ class Manifest:
     library_repo: str
     library_range: Range
     test_timeout: int = 600
+    extras: tuple[Extra, ...] = ()
 
     def state_dir(self, root: Path) -> Path:
         return root / self.state
@@ -68,7 +88,31 @@ def parse(text: str) -> Manifest:
         rng = Range(spec) if isinstance(spec, str) else Range("")
     except ValueError as e:
         raise ManifestError(f"{FILE}: library.version: {e}") from None
-    return Manifest(package, service, state, repo, rng, timeout)
+    return Manifest(package, service, state, repo, rng, timeout, _extras(data, package))
+
+
+def _extras(data: dict, package: str) -> tuple[Extra, ...]:
+    tables = data.get("packages", [])
+    if not isinstance(tables, list) or len(tables) > MAX_EXTRAS:
+        raise ManifestError(f"{FILE}: [[packages]] must be at most {MAX_EXTRAS} tables")
+    found: list[Extra] = []
+    for table in tables:
+        if not isinstance(table, dict):
+            raise ManifestError(f"{FILE}: [[packages]] must be tables with repo, name and version")
+        repo, name, spec = table.get("repo"), table.get("name"), table.get("version")
+        if not (isinstance(repo, str) and SLUG_RE.fullmatch(repo)):
+            raise ManifestError(f"{FILE}: packages.repo must look like owner/name")
+        if not (isinstance(name, str) and PACKAGE_RE.fullmatch(name)) or name in (package, *RESERVED):
+            raise ManifestError(f"{FILE}: packages.name must be a Python package name of its own")
+        if name in [e.name for e in found] or repo.lower() in [e.repo.lower() for e in found]:
+            raise ManifestError(f"{FILE}: [[packages]] names {name} or {repo} twice")
+        if not (isinstance(spec, str) and spec.strip().startswith("==")):
+            raise ManifestError(f"{FILE}: packages.version must be exact, like ==1.2.3")
+        try:
+            found.append(Extra(repo, name, Range(spec)))
+        except ValueError as e:
+            raise ManifestError(f"{FILE}: packages.version: {e}") from None
+    return tuple(found)
 
 
 def load(top: Path) -> Manifest:

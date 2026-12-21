@@ -41,6 +41,29 @@ version = "~=1.0"                       # >= 1.0.0 and < 2.0.0
 
 Ranges: `~=1.2` = up to the next major, `~=1.2.3` = up to the next minor, `==1.2.3` = exactly.
 
+### Shared packages (since 1.1.0)
+
+A project can name up to four other packages that several projects share. They are installed next to the project's
+own package, like this library:
+
+```toml
+[[packages]]
+repo = "owner/agent-tool-base"
+name = "agent_tool_base"                # the Python package in that repository
+version = "==1.0.0"                     # always exact
+```
+
+The version is exact on purpose: the project's tests ran against that version, and the name of the release directory
+(`<project>+u<library>`) stays what it is. A new version of a shared package reaches a service with a new release of
+the project that names it. The same rules as for this library apply: a release `vX.Y.Z` by the configured login whose
+`<name>/version.py` says the same, with a `tests` folder; its tests run in the sandbox before the project's; the
+project's own archive must not contain the package. `fetch` puts the shared packages into the checkout too.
+
+A release that names shared packages needs this library at 1.1.0 or newer **on the machine that installs it**. An
+installation that still runs 1.0.0 ignores the table, the project's tests then fail in the sandbox on the missing
+import, and nothing changes. Update the library first (an update with no new project release does that), then publish
+the project release.
+
 The library is **not** in the project's repository. The installation puts it next to the project's package. The
 project imports it lazily in a small adapter (its own `updater.py`), so its tests and its normal work run without it:
 

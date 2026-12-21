@@ -3,7 +3,7 @@ import unittest
 from agent_tool_selfupdate import manifest
 from agent_tool_selfupdate.version import Range, parse, parse_name, sort_key
 
-from helpers import MANIFEST
+from helpers import MANIFEST, WITH_BASE
 
 
 class RangeTests(unittest.TestCase):
@@ -58,6 +58,34 @@ class ManifestTests(unittest.TestCase):
     def test_test_timeout(self):
         m = manifest.parse(MANIFEST.replace("[library]", "test_timeout = 900\n\n[library]"))
         self.assertEqual(m.test_timeout, 900)
+
+    def test_shared_packages(self):
+        self.assertEqual(manifest.parse(MANIFEST).extras, ())
+        m = manifest.parse(WITH_BASE)
+        self.assertEqual([(e.repo, e.name, e.version) for e in m.extras], [("owner/agent-tool-base", "agent_tool_base", "1.2.0")])
+        self.assertIn((1, 2, 0), m.extras[0].range)
+        self.assertNotIn((1, 2, 1), m.extras[0].range)
+        self.assertNotEqual(m, manifest.parse(WITH_BASE.replace("==1.2.0", "==1.2.1")))  # the archive must say the same
+
+    def test_bad_shared_packages_are_refused(self):
+        again = WITH_BASE.split("[[packages]]")[1]
+        bad = {
+            "a range": WITH_BASE.replace("==1.2.0", "~=1.2"),
+            "no patch": WITH_BASE.replace("==1.2.0", "==1.2"),
+            "the project itself": WITH_BASE.replace('"agent_tool_base"', '"app"'),
+            "the updater": WITH_BASE.replace('"agent_tool_base"', '"agent_tool_selfupdate"'),
+            "the tests": WITH_BASE.replace('"agent_tool_base"', '"tests"'),
+            "a path": WITH_BASE.replace('"agent_tool_base"', '"../x"'),
+            "repo": WITH_BASE.replace('"owner/agent-tool-base"', '"https://example.com/x"'),
+            "twice": WITH_BASE + "\n[[packages]]" + again,
+            "too many": WITH_BASE + "".join(f'\n[[packages]]\nrepo = "owner/r{i}"\nname = "p{i}"\nversion = "==1.0.0"\n'
+                                           for i in range(4)),
+            "not tables": MANIFEST.replace("[library]", "packages = 3\n\n[library]"),
+            "a table": MANIFEST.replace("[library]", 'packages = ["x"]\n\n[library]'),
+        }
+        for name, text in bad.items():
+            with self.subTest(name), self.assertRaises(manifest.ManifestError):
+                manifest.parse(text)
 
     def test_bad_manifests_are_refused(self):
         bad = {
